@@ -32,6 +32,17 @@ jobs:
             bin: ./bin/godot.windows.editor.x86_64.exe
             compiler: msvc
 
+          - name: Editor (target=editor, module_mono_enabled=yes, precision=double)
+            cache-name: windows-editor-double-mono
+            target: editor
+            scons-flags: >-
+              vsproj=yes
+              vsproj_gen_only=no
+              precision=double
+              module_mono_enabled=yes
+            bin: ./bin/godot.windows.editor.double.x86_64.mono.exe
+            compiler: msvc
+
           - name: Editor w/ clang-cl (target=editor, use_llvm=yes)
             cache-name: windows-editor-clang
             target: editor
@@ -116,6 +127,16 @@ jobs:
         with:
           cache-name: ${{ matrix.cache-name }}
         continue-on-error: true
+
+      - name: Generate C# glue
+        if: matrix.cache-name == 'windows-editor-double-mono'
+        run: |
+          ${{ matrix.bin }} --headless --generate-mono-glue modules/mono/glue
+
+      - name: Build GodotSharp assemblies
+        if: matrix.cache-name == 'windows-editor-double-mono'
+        run: |
+          python modules/mono/build_scripts/build_assemblies.py --godot-output-dir=./bin --precision=double
 
       - name: Prepare artifact
         if: matrix.compiler == 'msvc'
