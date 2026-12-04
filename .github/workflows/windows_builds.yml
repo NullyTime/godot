@@ -29,10 +29,14 @@ jobs:
               windows_subsystem=console
               vsproj=yes
               vsproj_gen_only=no
-            bin: ./bin/godot.windows.editor.x86_64.exe
+              precision=double
+            bin: ./bin/godot.windows.editor.double.x86_64.exe
             compiler: msvc
+            mono: false
+            double: true
+            release-asset: win64.exe
 
-          - name: Editor (target=editor, module_mono_enabled=yes, precision=double)
+          - name: Editor w/ C# and double precision (target=editor, module_mono_enabled=yes, precision=double)
             cache-name: windows-editor-double-mono
             target: editor
             scons-flags: >-
@@ -42,6 +46,9 @@ jobs:
               module_mono_enabled=yes
             bin: ./bin/godot.windows.editor.double.x86_64.mono.exe
             compiler: msvc
+            mono: true
+            double: true
+            release-asset: win64.exe
 
           - name: Editor w/ clang-cl (target=editor, use_llvm=yes)
             cache-name: windows-editor-clang
@@ -49,28 +56,70 @@ jobs:
             scons-flags: >-
               windows_subsystem=console
               use_llvm=yes
-            bin: ./bin/godot.windows.editor.x86_64.llvm.exe
+              precision=double
+            bin: ./bin/godot.windows.editor.double.x86_64.llvm.exe
             compiler: clang
+            mono: false
+            double: true
+            release-asset: win64.llvm.exe
 
           - name: Template (target=template_release)
             cache-name: windows-template
             target: template_release
-            bin: ./bin/godot.windows.template_release.x86_64.console.exe
+            scons-flags: >-
+              precision=double
+            bin: ./bin/godot.windows.template_release.double.x86_64.console.exe
             compiler: msvc
+            mono: false
+            double: true
+            release-asset: win64.template.exe
 
           - name: Template w/ GCC (target=template_release, use_mingw=yes)
             cache-name: windows-template-gcc
             # MinGW takes MUCH longer to compile; save time by only targeting Template.
             target: template_release
-            scons-flags: use_mingw=yes
-            bin: ./bin/godot.windows.template_release.x86_64.console.exe
+            scons-flags: >-
+              use_mingw=yes
+              precision=double
+            bin: ./bin/godot.windows.template_release.double.x86_64.console.exe
             compiler: gcc
+            mono: false
+            double: true
+            release-asset: win64.gcc.template.exe
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           submodules: recursive
+
+      - name: Compute version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            v="${GITHUB_REF_NAME#v}"
+            status="${v##*-}"
+          else
+            major=$(sed -n 's/^major = //p' version.py | head -n1)
+            minor=$(sed -n 's/^minor = //p' version.py | head -n1)
+            patch=$(sed -n 's/^patch = //p' version.py | head -n1)
+            status=$(sed -n 's/^status = "\(.*\)"/\1/p' version.py | head -n1)
+            short_sha="${GITHUB_SHA:0:7}"
+            if [[ "$status" == "stable" || "$status" == "dev" ]]; then
+              v="${major}.${minor}-dev-${short_sha}"
+            else
+              v="${major}.${minor}-${status}-dev-${short_sha}"
+            fi
+          fi
+          if [[ "${{ matrix.double }}" == "true" ]]; then
+            v="${v}.double"
+            status="${status}.double"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $v"
+          echo "Package status: $status"
 
       - name: Restore Godot build cache
         uses: ./.github/actions/godot-cache-restore
@@ -129,29 +178,59 @@ jobs:
         continue-on-error: true
 
       - name: Generate C# glue
-        if: matrix.cache-name == 'windows-editor-double-mono'
+        if: ${{ matrix.mono }}
         run: |
           ${{ matrix.bin }} --headless --generate-mono-glue modules/mono/glue
 
       - name: Build GodotSharp assemblies
-        if: matrix.cache-name == 'windows-editor-double-mono'
+        if: ${{ matrix.mono }}
+        shell: bash
+        env:
+          DOUBLE: ${{ matrix.double }}
+          GODOT_VERSION_STATUS: ${{ steps.version.outputs.status }}
         run: |
-          python modules/mono/build_scripts/build_assemblies.py --godot-output-dir=./bin --precision=double
+          args=(--godot-output-dir=./bin --push-nupkgs-local ./bin/GodotSharp/Tools/nupkgs)
+          if [[ "${DOUBLE}" == "true" ]]; then
+            args+=(--precision=double)
+          fi
+          python modules/mono/build_scripts/build_assemblies.py "${args[@]}"
 
-      - name: Prepare artifact
-        if: matrix.compiler == 'msvc'
+      - name: Clear NuGet fallback cache
+        if: ${{ matrix.mono }}
+        shell: bash
         run: |
-          Remove-Item bin/build_deps -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item bin/* -Include *.exp,*.lib,*.pdb -Force
-
-      - name: Upload artifact
-        if: matrix.compiler == 'msvc'
-        uses: ./.github/actions/upload-artifact
-        with:
-          name: ${{ matrix.cache-name }}
+          if [ -d "$HOME/.nuget/packages/godot.net.sdk" ]; then
+            rm -rf "$HOME/.nuget/packages/godot.net.sdk"
+          fi
+          if [ -d "GodotNuGetFallbackFolder" ]; then
+            rm -rf "GodotNuGetFallbackFolder"
+          fi
 
       - name: Unit tests
         run: |
           ${{ matrix.bin }} --version
           ${{ matrix.bin }} --help
           ${{ matrix.bin }} --test --force-colors
+
+      - name: Rename binary for release
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          suffix=""
+          if [[ "${{ matrix.mono }}" == "true" ]]; then suffix+="_mono"; fi
+          new_name="Godot_v${VERSION}${suffix}_${{ matrix.release-asset }}"
+          cp "${{ matrix.bin }}" "bin/${new_name}"
+          echo "Release asset: bin/${new_name}"
+          ls -l "bin/${new_name}"
+
+      - name: Prepare artifact
+        run: |
+          Remove-Item bin/build_deps -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item bin/* -Include *.exp,*.lib,*.pdb -Force
+
+      - name: Upload artifact
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: ${{ matrix.cache-name }}

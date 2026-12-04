@@ -290,7 +290,7 @@ def generate_sdk_package_versions():
         # "beta" and "3" to follow SemVer 2.0.
         import re
 
-        match = re.search(r"[\d]+$", version_status)
+        match = re.search(r"\d+(?!.*\d)", version_status)
         if match:
             pos = match.start()
             godotsharp_version_status = version_status[:pos]
